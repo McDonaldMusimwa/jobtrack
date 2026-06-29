@@ -1,0 +1,128 @@
+services:
+  # ─── Databases ────────────────────────────────────────────────────────────────
+
+  auth-db:
+    image: postgres:16-alpine
+    container_name: jobtrack_auth_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AUTH_DB_NAME:-auth_db}
+      POSTGRES_USER: ${AUTH_DB_USER:-auth_user}
+      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-auth_secret}
+    volumes:
+      - auth_db_data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AUTH_DB_USER:-auth_user} -d ${AUTH_DB_NAME:-auth_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  main-db:
+    image: postgres:16-alpine
+    container_name: jobtrack_main_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${MAIN_DB_NAME:-main_db}
+      POSTGRES_USER: ${MAIN_DB_USER:-main_user}
+      POSTGRES_PASSWORD: ${MAIN_DB_PASSWORD:-main_secret}
+    volumes:
+      - main_db_data:/var/lib/postgresql/data
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${MAIN_DB_USER:-main_user} -d ${MAIN_DB_NAME:-main_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Auth Backend (Express + TypeScript) ─────────────────────────────────────
+
+  auth-backend:
+    build:
+      context: ./auth-backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: jobtrack_auth_backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: 4001
+      DATABASE_URL: postgresql://${AUTH_DB_USER:-auth_user}:${AUTH_DB_PASSWORD:-auth_secret}@auth-db:5432/${AUTH_DB_NAME:-auth_db}
+      JWT_SECRET: ${JWT_SECRET:-change_me_in_production}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+    ports:
+      - "4001:4001"
+    depends_on:
+      auth-db:
+        condition: service_healthy
+    volumes:
+      - ./auth-backend:/app
+      - /app/node_modules
+    develop:
+      watch:
+        - action: sync
+          path: ./auth-backend/src
+          target: /app/src
+
+  # ─── Main Backend (Python FastAPI) ───────────────────────────────────────────
+
+  main-backend:
+    build:
+      context: ./main-backend
+      dockerfile: Dockerfile
+    container_name: jobtrack_main_backend
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      PORT: 8000
+      DATABASE_URL: postgresql+asyncpg://${MAIN_DB_USER:-main_user}:${MAIN_DB_PASSWORD:-main_secret}@main-db:5432/${MAIN_DB_NAME:-main_db}
+      AUTH_BACKEND_URL: http://auth-backend:4001
+      JWT_SECRET: ${JWT_SECRET:-change_me_in_production}
+    ports:
+      - "8000:8000"
+    depends_on:
+      main-db:
+        condition: service_healthy
+    volumes:
+      - ./main-backend:/app
+    develop:
+      watch:
+        - action: sync
+          path: ./main-backend/app
+          target: /app/app
+
+  # ─── Frontend (React) ─────────────────────────────────────────────────────────
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    container_name: jobtrack_frontend
+    restart: unless-stopped
+    environment:
+      VITE_AUTH_API_URL: http://auth-backend:4001
+      VITE_MAIN_API_URL: http://main-backend:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - auth-backend
+      - main-backend
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    develop:
+      watch:
+        - action: sync
+          path: ./frontend/src
+          target: /app/src
+
+volumes:
+  auth_db_data:
+  main_db_data:
+
+networks:
+  default:
+    name: jobtrack_network
